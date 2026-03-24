@@ -1,0 +1,31 @@
+
+# Environments & Keys
+
+.env
+
+venv/
+
+env/
+
+__pycache__/
+
+*.pyc
+
+.pytest_cache/
+
+
+
+# Data & Reports
+
+data/evaluation_report.csv
+
+# Note: Keep data/test_cases.csv tracked ONLY if it contains no sensitive info
+
+
+
+# IDEs
+
+.vscode/
+
+.idea/
+

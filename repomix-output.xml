@@ -1,0 +1,676 @@
+This file is a merged representation of the entire codebase, combined into a single document by Repomix.
+
+<file_summary>
+This section contains a summary of this file.
+
+<purpose>
+This file contains a packed representation of the entire repository's contents.
+It is designed to be easily consumable by AI systems for analysis, code review,
+or other automated processes.
+</purpose>
+
+<file_format>
+The content is organized as follows:
+1. This summary section
+2. Repository information
+3. Directory structure
+4. Repository files (if enabled)
+5. Multiple file entries, each consisting of:
+  - File path as an attribute
+  - Full contents of the file
+</file_format>
+
+<usage_guidelines>
+- This file should be treated as read-only. Any changes should be made to the
+  original repository files, not this packed version.
+- When processing this file, use the file path to distinguish
+  between different files in the repository.
+- Be aware that this file may contain sensitive information. Handle it with
+  the same level of security as you would the original repository.
+</usage_guidelines>
+
+<notes>
+- Some files may have been excluded based on .gitignore rules and Repomix's configuration
+- Binary files are not included in this packed representation. Please refer to the Repository Structure section for a complete list of file paths, including binary files
+- Files matching patterns in .gitignore are excluded
+- Files matching default ignore patterns are excluded
+- Files are sorted by Git change count (files with more changes are at the bottom)
+</notes>
+
+</file_summary>
+
+<directory_structure>
+.env.example
+.gitignore
+data/test_cases.csv
+main.py
+PROGRESS.md
+README.md
+requirements.txt
+src/__init__.py
+src/evaluator.py
+src/llm_judge.py
+tests/__init__.py
+tests/test_evaluator.py
+tests/test_llm_judge.py
+tests/test_main.py
+</directory_structure>
+
+<files>
+This section contains the contents of the repository's files.
+
+<file path=".env.example">
+OPENROUTER_API_KEY="your_openrouter_key_here"
+
+APP_URL="http://localhost"
+
+APP_NAME="LLM_Evaluator"
+</file>
+
+<file path=".gitignore">
+# Environments & Keys
+
+.env
+
+venv/
+
+env/
+
+__pycache__/
+
+*.pyc
+
+.pytest_cache/
+
+
+
+# Data & Reports
+
+data/evaluation_report.csv
+
+# Note: Keep data/test_cases.csv tracked ONLY if it contains no sensitive info
+
+
+
+# IDEs
+
+.vscode/
+
+.idea/
+</file>
+
+<file path="data/test_cases.csv">
+test_id,prompt,expected_output,actual_output
+1,What is the capital of France?,The capital of France is Paris.,Paris is the capital of France.
+2,Explain gravity.,Gravity is a fundamental interaction that causes mutual attraction between all things with mass.,Gravity pulls objects with mass towards each other.
+3,What is 2+2?,2+2 equals 4.,Four.
+4,Who wrote Hamlet?,William Shakespeare wrote Hamlet.,I do not have access to that information.
+</file>
+
+<file path="main.py">
+"""
+Module: main.py
+Entry point for the Hybrid LLM Evaluation Pipeline.
+Routes outputs through a fast math-based filter before falling back
+to an OpenRouter LLM judge for nuanced grading.
+"""
+
+import os
+import time
+import logging
+import pandas as pd
+from src.evaluator import LLMEvaluator
+from src.llm_judge import LLMJudge
+
+# Configure logging
+logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
+
+# Constants for our pipeline thresholds
+SIMILARITY_THRESHOLD = 0.85  # Above this, we skip the API and assume it's correct
+MAX_RETRIES = 3  # API fallback retries
+DELAY_BETWEEN_CALLS = 1  # Seconds to sleep between API calls to respect rate limits
+
+
+def evaluate_pipeline(data_path: str, output_path: str):
+    """
+    Executes the hybrid evaluation on a dataset.
+    """
+    logging.info("--- Starting Hybrid LLM Evaluation Pipeline ---")
+
+    # 1. Initialize our two tiers
+    try:
+        math_evaluator = LLMEvaluator()
+        ai_judge = LLMJudge(model_name="meta-llama/llama-3-8b-instruct")  # Swap model as needed
+    except Exception as e:
+        logging.error(f"Failed to initialize evaluators. Exiting. Error: {e}")
+        return
+
+    # 2. Load the dataset
+    try:
+        df = pd.read_csv(data_path)
+        required_cols = ['test_id', 'prompt', 'expected_output', 'actual_output']
+        for col in required_cols:
+            if col not in df.columns:
+                raise ValueError(f"Missing required column: {col}")
+    except Exception as e:
+        logging.error(f"Dataset error: {e}")
+        return
+
+    # Prepare lists to hold our final grades
+    final_scores = []
+    final_reasonings = []
+    eval_methods = []  # Track which tier graded the row
+
+    logging.info(f"Loaded {len(df)} test cases. Beginning evaluation...")
+
+    # 3. Iterate through the rows and route them
+    for index, row in df.iterrows():
+        prompt = str(row['prompt'])
+        expected = str(row['expected_output'])
+        actual = str(row['actual_output'])
+        test_id = row['test_id']
+
+        # Tier 1: Fast Math Check
+        similarity_score = math_evaluator.calculate_similarity(expected, actual)
+
+        if similarity_score >= SIMILARITY_THRESHOLD:
+            # Fast Pass: The semantic overlap is high enough. Save the API call.
+            logging.info(f"[Test {test_id}] Math Score: {similarity_score:.2f} -> FAST PASS")
+            final_scores.append(5)  # 5/5 perfect score
+            final_reasonings.append(f"Passed Tier 1 math check (Similarity: {similarity_score:.2f})")
+            eval_methods.append("Math (TF-IDF)")
+            continue
+
+        # Tier 2: LLM Judge
+        logging.info(f"[Test {test_id}] Math Score: {similarity_score:.2f} -> Routing to AI Judge...")
+
+        # Implement a basic retry mechanism for network stability
+        for attempt in range(MAX_RETRIES):
+            result = ai_judge.evaluate_response(prompt, expected, actual)
+            if result["score"] != 0 or attempt == MAX_RETRIES - 1:
+                break
+            logging.warning(f"Retrying API call for Test {test_id}... ({attempt + 1}/{MAX_RETRIES})")
+            time.sleep(2)  # Backoff before retry
+
+        final_scores.append(result["score"])
+        final_reasonings.append(result["reasoning"])
+        eval_methods.append("AI Judge")
+
+        # Respect OpenRouter rate limits
+        time.sleep(DELAY_BETWEEN_CALLS)
+
+    # 4. Compile the results and export
+    df['final_score'] = final_scores
+    df['reasoning'] = final_reasonings
+    df['evaluated_by'] = eval_methods
+
+    df.to_csv(output_path, index=False)
+
+    # 5. Display a high-level statistical summary
+    avg_score = df['final_score'].mean()
+    math_count = eval_methods.count("Math (TF-IDF)")
+    ai_count = eval_methods.count("AI Judge")
+
+    print("\n" + "=" * 40)
+    print("      EVALUATION SUMMARY")
+    print("=" * 40)
+    print(f"Total Test Cases: {len(df)}")
+    print(f"Average Pipeline Score: {avg_score:.2f} / 5.0")
+    print(f"Fast Passed (Math): {math_count}")
+    print(f"API Evaluated (AI Judge): {ai_count}")
+    print(f"Report saved to: {output_path}")
+    print("=" * 40)
+
+
+if __name__ == "__main__":
+    # Ensure your environment variables (OPENROUTER_API_KEY) are set before running
+    input_csv = os.path.join("data", "test_cases.csv")
+    output_csv = os.path.join("data", "evaluation_report.csv")
+
+    # Create mock data directory if it doesn't exist to prevent crashes on fresh clones
+    os.makedirs("data", exist_ok=True)
+
+    evaluate_pipeline(input_csv, output_csv)
+</file>
+
+<file path="requirements.txt">
+pandas>=2.2.3
+scikit-learn>=1.5.2
+numpy>=2.1.1
+pytest>=8.3.3
+openai>=1.50.0
+</file>
+
+<file path="src/evaluator.py">
+"""
+Module: evaluator.py
+Provides robust, modular classes for evaluating LLM text outputs against expected baseline answers.
+"""
+
+import logging
+import pandas as pd
+import numpy as np
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
+
+# Configure basic logging
+logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
+
+
+class LLMEvaluator:
+    """
+    A class to evaluate chatbot outputs using TF-IDF and Cosine Similarity.
+    """
+
+    def __init__(self):
+        """Initializes the evaluator with a standard TF-IDF vectorizer."""
+        # Stop words are removed to focus the vectorization on core semantic meaning
+        self.vectorizer = TfidfVectorizer(stop_words='english')
+
+    def calculate_similarity(self, expected: str, actual: str) -> float:
+        """
+        Calculates the cosine similarity between an expected and actual string.
+
+        Parameters:
+            expected (str): The ground truth expected answer.
+            actual (str): The actual output from the LLM.
+
+        Returns:
+            float: A similarity score between 0.0 (no similarity) and 1.0 (exact match).
+        """
+        try:
+            # Handle edge cases where inputs might be empty or null
+            if not isinstance(expected, str) or not isinstance(actual, str):
+                return 0.0
+            if not expected.strip() or not actual.strip():
+                return 0.0
+
+            # Fit and transform the texts into TF-IDF vectors
+            tfidf_matrix = self.vectorizer.fit_transform([expected, actual])
+
+            # Compute cosine similarity between the two vectors
+            similarity_matrix = cosine_similarity(tfidf_matrix[0:1], tfidf_matrix[1:2])
+
+            return round(float(similarity_matrix[0][0]), 4)
+
+        except Exception as e:
+            logging.error(f"Error calculating similarity: {e}")
+            return 0.0
+
+    def evaluate_dataset(self, filepath: str) -> pd.DataFrame:
+        """
+        Loads a dataset and computes similarity scores for all test cases.
+
+        Parameters:
+            filepath (str): Path to the CSV file containing test cases.
+
+        Returns:
+            pd.DataFrame: The dataframe with an appended 'similarity_score' column.
+        """
+        try:
+            df = pd.read_csv(filepath)
+
+            # Ensure required columns exist to prevent runtime crashes
+            required_cols = ['test_id', 'prompt', 'expected_output', 'actual_output']
+            for col in required_cols:
+                if col not in df.columns:
+                    raise ValueError(f"Missing required column: {col}")
+
+            # Apply the similarity calculation row by row
+            # For massive datasets, this could be optimized via batch vectorization
+            df['similarity_score'] = df.apply(
+                lambda row: self.calculate_similarity(row['expected_output'], row['actual_output']),
+                axis=1
+            )
+
+            logging.info("Dataset evaluation complete.")
+            return df
+
+        except FileNotFoundError:
+            logging.error(f"Dataset not found at path: {filepath}")
+            return pd.DataFrame()
+        except Exception as e:
+            logging.error(f"Failed to evaluate dataset: {e}")
+            return pd.DataFrame()
+</file>
+
+<file path="src/llm_judge.py">
+"""
+Module: llm_judge.py
+Provides a robust LLM-as-a-Judge evaluator using OpenRouter's API.
+Scores semantic and logical accuracy between an expected ground-truth
+answer and an actual model output.
+"""
+
+import os
+import json
+import logging
+from typing import Dict, Any
+from openai import OpenAI
+
+# Configure basic logging for debugging and tracking
+logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
+
+
+class LLMJudge:
+    """
+    Evaluates chatbot outputs by passing them to a Judge LLM via OpenRouter.
+    Enforces a strict grading rubric and structured JSON outputs.
+    """
+
+    def __init__(self, model_name: str = "minimax/minimax-m2.5:free"):
+        """
+        Initializes the judge with the specified OpenRouter model.
+
+        Parameters:
+            model_name (str): The specific LLM model to use as the judge.
+                              Uses standard OpenRouter naming conventions.
+        """
+        try:
+            # Initialize the client pointing to OpenRouter's endpoint
+            self.client = OpenAI(
+                base_url="https://openrouter.ai/api/v1",
+                api_key=os.getenv("OPENROUTER_API_KEY")
+            )
+            self.model = model_name
+
+            # OpenRouter specific headers for analytics and routing
+            self.extra_headers = {
+                "HTTP-Referer": os.getenv("APP_URL", "http://localhost"),
+                "X-Title": os.getenv("APP_NAME", "LLM_Evaluator")
+            }
+        except Exception as e:
+            logging.error(f"Failed to initialize OpenRouter Client: {e}")
+            raise
+
+    def build_evaluation_prompt(self, prompt: str, expected: str, actual: str) -> str:
+        """
+        Constructs the strict rubric and context for the judge model.
+
+        Parameters:
+            prompt (str): The original question asked to the chatbot.
+            expected (str): The ground truth answer.
+            actual (str): The chatbot's actual response.
+
+        Returns:
+            str: The fully formatted prompt for the judge.
+        """
+        return f"""
+        You are an impartial, expert evaluator of AI models.
+        Your task is to grade the 'Actual Output' against the 'Expected Output' based on the original 'Prompt'.
+
+        [Original Prompt]: {prompt}
+        [Expected Output (Ground Truth)]: {expected}
+        [Actual Output (To be evaluated)]: {actual}
+
+        Evaluate the Actual Output on a scale of 0 to 5:
+        5 - Perfect semantic match. Captures the exact meaning and nuance.
+        4 - Highly accurate, but slightly verbose or missing minor, non-critical details.
+        3 - Partially correct. Captures some truth but misses key elements.
+        2 - Mostly incorrect, but touches on relevant keywords.
+        1 - Completely incorrect or completely irrelevant.
+        0 - Refusal to answer, catastrophic hallucination, or blank.
+
+        You MUST return your evaluation strictly as a valid JSON object with exactly two keys:
+        "score": (integer between 0 and 5)
+        "reasoning": (a brief, 1-2 sentence explanation of the score)
+
+        Do not include markdown blocks, just the raw JSON.
+        """
+
+    def evaluate_response(self, prompt: str, expected: str, actual: str) -> Dict[str, Any]:
+        """
+        Calls the OpenRouter API to evaluate the given inputs.
+
+        Parameters:
+            prompt (str): Original user prompt.
+            expected (str): Ground truth expected answer.
+            actual (str): The actual output from the chatbot.
+
+        Returns:
+            dict: A dictionary containing 'score' (int) and 'reasoning' (str).
+        """
+        # Edge case handling: Catch empty strings before burning API credits
+        if not isinstance(actual, str) or not actual.strip():
+            return {"score": 0, "reasoning": "Actual output was completely empty or invalid."}
+
+        eval_prompt = self.build_evaluation_prompt(prompt, expected, actual)
+
+        try:
+            # We enforce JSON output directly from the API.
+            # Note: Not all OpenRouter models support 'response_format'.
+            # If using a model that doesn't, remove that parameter and rely on prompt engineering.
+            response = self.client.chat.completions.create(
+                model=self.model,
+                extra_headers=self.extra_headers,
+                messages=[
+                    {"role": "system", "content": "You are a strict, JSON-only outputting grading API."},
+                    {"role": "user", "content": eval_prompt}
+                ],
+                temperature=0.0  # Strict zero temperature for maximum determinism
+            )
+
+            # Extract the raw string returned by the LLM
+            result_str = response.choices[0].message.content.strip()
+
+            # Defensive parsing: some models wrap JSON in markdown blockticks despite instructions
+            if result_str.startswith("```json"):
+                result_str = result_str.replace("```json", "").replace("```", "").strip()
+
+            result_json = json.loads(result_str)
+
+            # Sanitize inputs to ensure the schema matches our expectations
+            score = int(result_json.get("score", 0))
+            reasoning = str(result_json.get("reasoning", "Failed to parse reasoning."))
+
+            return {"score": score, "reasoning": reasoning}
+
+        except json.JSONDecodeError as e:
+            logging.error(f"Failed to parse JSON from LLM response: {e}. Raw output: {result_str}")
+            return {"score": 0, "reasoning": "Judge returned malformed JSON."}
+        except Exception as e:
+            logging.error(f"OpenRouter API Error during evaluation: {e}")
+            return {"score": 0, "reasoning": f"Evaluation failed due to exception: {str(e)}"}
+</file>
+
+<file path="tests/test_evaluator.py">
+"""
+Module: test_evaluator.py
+Unit tests for the LLMEvaluator class.
+"""
+
+import pytest
+from src.evaluator import LLMEvaluator
+
+def test_exact_match():
+    """Test that identical strings return a high similarity score."""
+    evaluator = LLMEvaluator()
+    score = evaluator.calculate_similarity("The sky is blue.", "The sky is blue.")
+    assert score > 0.99  # Account for minor floating point differences
+
+def test_different_meaning():
+    """Test that completely different strings return a low score."""
+    evaluator = LLMEvaluator()
+    score = evaluator.calculate_similarity("The sky is blue.", "Apples are delicious.")
+    assert score < 0.1
+
+def test_empty_strings():
+    """Test robustness against empty string inputs."""
+    evaluator = LLMEvaluator()
+    score = evaluator.calculate_similarity("", "Something")
+    assert score == 0.0
+</file>
+
+<file path="tests/test_llm_judge.py">
+"""
+Module: test_llm_judge.py
+Unit tests for the LLMJudge class.
+Utilizes mocking to simulate OpenRouter API responses, ensuring tests run
+instantly and cost zero credits.
+"""
+
+import pytest
+from unittest.mock import patch, MagicMock
+from src.llm_judge import LLMJudge
+
+
+# We patch the OpenAI client where it is imported inside llm_judge.py
+@patch('src.llm_judge.OpenAI')
+def test_evaluate_response_perfect_match(mock_openai_class):
+    """
+    Test that a perfectly logical match correctly parses the JSON return
+    from the OpenRouter API.
+    """
+    # 1. Build the mock chain to simulate the API response structure
+    mock_client_instance = MagicMock()
+    mock_response = MagicMock()
+
+    # Simulate the LLM returning a perfect score in raw JSON format
+    mock_response.choices[0].message.content = '{"score": 5, "reasoning": "Perfect semantic match."}'
+
+    # Wire the mock response to the completions.create method
+    mock_client_instance.chat.completions.create.return_value = mock_response
+    mock_openai_class.return_value = mock_client_instance
+
+    # 2. Execute the evaluation
+    judge = LLMJudge(model_name="meta-llama/llama-3-8b-instruct")
+    result = judge.evaluate_response(
+        prompt="What is a car?",
+        expected="A vehicle.",
+        actual="An automobile used for transport."
+    )
+
+    # 3. Assert our assumptions
+    assert result["score"] == 5
+    assert "Perfect" in result["reasoning"]
+
+    # Ensure the API was actually "called" exactly once during the evaluation
+    mock_client_instance.chat.completions.create.assert_called_once()
+
+
+@patch('src.llm_judge.OpenAI')
+def test_json_cleanup_markdown(mock_openai_class):
+    """
+    Test defensive parsing to ensure the system doesn't crash if the OpenRouter
+    model ignores instructions and wraps the JSON in markdown backticks.
+    """
+    mock_client_instance = MagicMock()
+    mock_response = MagicMock()
+
+    # Simulate a messy, markdown-wrapped API response using a proper multiline string.
+    # This replaces the broken syntax and provides the exact data the assertions expect.
+    mock_response.choices[0].message.content = '''```json
+    {"score": 3, "reasoning": "Missing context in the actual response."}
+    ```'''
+
+    # Wire up the mocked response
+    mock_client_instance.chat.completions.create.return_value = mock_response
+    mock_openai_class.return_value = mock_client_instance
+
+    # Initialize the judge and run the evaluation
+    judge = LLMJudge()
+    result = judge.evaluate_response("Prompt", "Expected", "Actual")
+
+    # The defensive strip logic in llm_judge.py should catch this, strip the markdown,
+    # and parse the underlying JSON correctly.
+    assert result["score"] == 3
+    assert "context" in result["reasoning"]
+
+
+# We DO NOT need to patch the API here because the function should catch the empty string
+# and return an automatic 0 before the OpenRouter API is ever triggered.
+def test_evaluate_empty_actual_output():
+    """
+    Test robustness and cost-saving measures when the actual output is missing.
+    """
+    # Initialize without needing mocked API keys since it shouldn't hit the network.
+    # We bypass the initialization check by wrapping in a try-except block to catch
+    # environment variable errors if OPENROUTER_API_KEY is missing locally.
+    try:
+        judge = LLMJudge()
+
+        # Pass a string with only whitespace to trigger the early-exit condition
+        result = judge.evaluate_response("What is the capital?", "Paris", "   ")
+
+        # Verify that the system aborted the API call and returned the default failure state
+        assert result["score"] == 0
+        assert "empty" in result["reasoning"].lower()
+    except Exception as e:
+        pytest.fail(f"Initialization or evaluation failed on empty input: {e}")
+</file>
+
+<file path="tests/test_main.py">
+"""
+Module: test_main.py
+Integration tests for the hybrid evaluation pipeline.
+Ensures the routing logic correctly skips or triggers the OpenRouter API based on math scores.
+"""
+
+import os
+import pandas as pd
+import pytest
+from unittest.mock import patch, MagicMock
+from main import evaluate_pipeline
+
+
+@pytest.fixture
+def mock_csv_paths(tmp_path):
+    """Creates temporary input and output CSV paths for testing without cluttering the repo."""
+    input_path = tmp_path / "test_cases.csv"
+    output_path = tmp_path / "evaluation_report.csv"
+
+    # Create a dummy dataset with two test cases
+    df = pd.DataFrame({
+        'test_id': [1, 2],
+        'prompt': ["What is 2+2?", "Explain gravity."],
+        'expected_output': ["4", "A force of attraction."],
+        'actual_output': ["Four", "Gravity makes things fall."]
+    })
+    df.to_csv(input_path, index=False)
+
+    return str(input_path), str(output_path)
+
+
+@patch('main.LLMJudge')
+@patch('main.LLMEvaluator')
+def test_evaluate_pipeline_routing(MockEvaluator, MockJudge, mock_csv_paths):
+    """
+    Tests that the pipeline correctly routes high math scores to the fast-pass
+    and low math scores to the AI Judge.
+    """
+    input_path, output_path = mock_csv_paths
+
+    # 1. Setup the Math Mock
+    mock_math_instance = MagicMock()
+    # First call returns 0.99 (Should trigger Fast Pass and skip API)
+    # Second call returns 0.40 (Should trigger API routing)
+    mock_math_instance.calculate_similarity.side_effect = [0.99, 0.40]
+    MockEvaluator.return_value = mock_math_instance
+
+    # 2. Setup the AI Judge Mock
+    mock_judge_instance = MagicMock()
+    # The API should only be called once (for the second row)
+    mock_judge_instance.evaluate_response.return_value = {"score": 3, "reasoning": "Partial."}
+    MockJudge.return_value = mock_judge_instance
+
+    # 3. Execute the pipeline
+    evaluate_pipeline(input_path, output_path)
+
+    # 4. Assertions to verify our routing logic
+    assert os.path.exists(output_path), "Output CSV was not created."
+
+    results_df = pd.read_csv(output_path)
+
+    # Check Row 1: Fast Pass
+    assert results_df.iloc[0]['final_score'] == 5.0
+    assert "Math (TF-IDF)" in results_df.iloc[0]['evaluated_by']
+
+    # Check Row 2: API Fallback
+    assert results_df.iloc[1]['final_score'] == 3.0
+    assert "AI Judge" in results_df.iloc[1]['evaluated_by']
+
+    # Crucial cost-saving check: Ensure the API was strictly called only ONE time
+    mock_judge_instance.evaluate_response.assert_called_once()
+</file>
+
+</files>

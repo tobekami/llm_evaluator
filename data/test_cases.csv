@@ -1,0 +1,5 @@
+test_id,prompt,expected_output,actual_output
+1,What is the capital of France?,The capital of France is Paris.,Paris is the capital of France.
+2,Explain gravity.,Gravity is a fundamental interaction that causes mutual attraction between all things with mass.,Gravity pulls objects with mass towards each other.
+3,What is 2+2?,2+2 equals 4.,Four.
+4,Who wrote Hamlet?,William Shakespeare wrote Hamlet.,I do not have access to that information.
